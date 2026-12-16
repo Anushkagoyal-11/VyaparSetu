@@ -1,8 +1,11 @@
 import {
+  emailSchema,
   idempotencyKeySchema,
   indianPhoneSchema,
   indianPincodeSchema,
+  otpCodeSchema,
   paginationQuerySchema,
+  phoneE164Schema,
   positivePaiseSchema,
 } from '../src';
 
@@ -13,8 +16,21 @@ describe('@vyaparsetu/validation', () => {
     expect(indianPhoneSchema.parse('+91 98765 43210')).toBe('+919876543210');
   });
 
-  it('rejects invalid Indian mobile numbers and PIN codes', () => {
-    expect(() => indianPhoneSchema.parse('1234567890')).toThrow();
+  it('supports valid international E.164 and rejects invalid phone numbers', () => {
+    expect(phoneE164Schema.parse('9876543210')).toBe('+919876543210');
+    expect(phoneE164Schema.parse('+1 415 555 2671')).toBe('+14155552671');
+    expect(phoneE164Schema.parse('+44 7911 123456')).toBe('+447911123456');
+    expect(() => phoneE164Schema.parse('1234567890')).toThrow();
+    expect(() => phoneE164Schema.parse('+910000000000')).toThrow();
+    expect(() => phoneE164Schema.parse('+9112345')).toThrow();
+    expect(() => indianPhoneSchema.parse('+14155552671')).toThrow();
+  });
+
+  it('normalizes email addresses and validates OTP codes and PIN codes', () => {
+    expect(emailSchema.parse('  Owner@VyaparSetu.IN ')).toBe('owner@vyaparsetu.in');
+    expect(() => emailSchema.parse('not-an-email')).toThrow();
+    expect(otpCodeSchema.parse(' 042918 ')).toBe('042918');
+    expect(() => otpCodeSchema.parse('12ab56')).toThrow();
     expect(() => indianPincodeSchema.parse('012345')).toThrow();
     expect(indianPincodeSchema.parse('560001')).toBe('560001');
   });

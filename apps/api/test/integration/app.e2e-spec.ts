@@ -1,5 +1,6 @@
 import { type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { loadApiEnv } from '@vyaparsetu/config';
 import { createLogger } from '@vyaparsetu/logger';
 import {
   type ApiErrorResponse,
@@ -28,16 +29,18 @@ describe('API Health & Envelope HTTP Integration (mocked backing services)', () 
       imports: [AppModule],
     })
       .overrideProvider(APP_ENV)
-      .useValue({
-        NODE_ENV: 'test',
-        LOG_LEVEL: 'silent',
-        LOG_PRETTY: false,
-        API_PORT: 4000,
-        API_CORS_ORIGINS: 'http://localhost:3000',
-        DATABASE_URL: 'postgresql://user:pass@localhost:5432/vyaparsetu',
-        REDIS_URL: 'redis://localhost:6379',
-        APP_VERSION: '0.1.0',
-      })
+      .useValue(
+        loadApiEnv({
+          NODE_ENV: 'test',
+          LOG_LEVEL: 'silent',
+          LOG_PRETTY: 'false',
+          API_PORT: '4000',
+          API_CORS_ORIGINS: 'http://localhost:3000',
+          DATABASE_URL: 'postgresql://user:pass@localhost:5432/vyaparsetu',
+          REDIS_URL: 'redis://localhost:6379',
+          APP_VERSION: '0.1.0',
+        }),
+      )
       .overrideProvider(APP_LOGGER)
       .useValue(createLogger({ service: 'vyaparsetu-api-test', level: 'silent' }))
       .overrideProvider(DatabaseService)

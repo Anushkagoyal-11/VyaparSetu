@@ -49,6 +49,7 @@ erDiagram
   USERS {
     uuid id PK
     varchar phone_e164 UK
+    varchar email UK "partial where not null"
     varchar full_name
     enum platform_role
     enum status
@@ -63,6 +64,9 @@ erDiagram
     varchar otp_salt
     int attempt_count
     int max_attempts
+    enum delivery_status
+    int delivery_attempts
+    timestamptz sent_at
     timestamptz expires_at
     timestamptz consumed_at
     timestamptz invalidated_at
@@ -106,6 +110,7 @@ erDiagram
     varchar slug UK
     varchar name
     char_6 pincode
+    geography location "nullable Point 4326"
     boolean is_active
   }
 
@@ -115,7 +120,7 @@ erDiagram
     uuid store_id FK "composite FK(business_id, store_id) MATCH SIMPLE"
     uuid user_id FK
     enum role
-    jsonb permissions
+    jsonb permissions "nullable; NULL = role default"
     enum status
   }
 

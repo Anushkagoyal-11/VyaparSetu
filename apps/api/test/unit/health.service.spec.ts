@@ -1,20 +1,20 @@
-import { type ApiEnv } from '@vyaparsetu/config';
+import { type ApiEnv, loadApiEnv } from '@vyaparsetu/config';
 import { type DatabaseService } from '../../src/modules/database/database.service';
 import { HealthService } from '../../src/modules/health/health.service';
 import { type QueueService } from '../../src/modules/queue/queue.service';
 import { type RedisService } from '../../src/modules/redis/redis.service';
 
 describe('HealthService', () => {
-  const mockEnv: ApiEnv = {
+  const mockEnv: ApiEnv = loadApiEnv({
     NODE_ENV: 'test',
     LOG_LEVEL: 'silent',
-    LOG_PRETTY: false,
-    API_PORT: 4000,
+    LOG_PRETTY: 'false',
+    API_PORT: '4000',
     API_CORS_ORIGINS: 'http://localhost:3000',
     DATABASE_URL: 'postgresql://user:pass@localhost:5432/vyaparsetu',
     REDIS_URL: 'redis://localhost:6379',
     APP_VERSION: '0.1.0',
-  };
+  });
 
   it('reports up when database, redis, and queue are healthy', async () => {
     const db = {

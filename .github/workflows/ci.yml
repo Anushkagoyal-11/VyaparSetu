@@ -83,7 +83,7 @@ jobs:
         run: pnpm typecheck
 
       - name: Unit & integration tests
-        run: pnpm test && pnpm test:integration
+        run: pnpm test && pnpm test:integration && pnpm test:integration:pg
 
       - name: Build all apps and packages
         run: pnpm build

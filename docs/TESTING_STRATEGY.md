@@ -2,10 +2,10 @@
 
 ## 1. Testing Pyramid & Tooling
 
-- **Unit Tests (`Jest`)**: Pure domain logic, `@vyaparsetu/validation`, `@vyaparsetu/config`, `@vyaparsetu/logger`, `@vyaparsetu/financial-engine` (Release 4+), NestJS services/pipes/guards with mocked adapters.
-- **Integration Tests (`Jest` + `supertest` + PostgreSQL/Redis)**:
+- **Unit Tests (`Jest`)**: Pure domain logic, `@vyaparsetu/validation` (`libphonenumber-js`, email, lat/lng), `@vyaparsetu/config`, `@vyaparsetu/logger`, `@vyaparsetu/shared-types` permission resolution, `@vyaparsetu/financial-engine` (Release 4+), NestJS services/pipes/guards with mocked adapters (`MemoryOtpDeliveryProvider` clearly marked as non-SMS stub).
+- **Integration Tests (`Jest` + `supertest` + Real PostgreSQL/Redis)**:
   - NestJS HTTP pipeline tests (`CorrelationMiddleware`, `ZodValidationPipe`, `AllExceptionsFilter`, `ResponseEnvelopeInterceptor`).
-  - Database transaction, row-locking, uniqueness, and Prisma migration tests against real PostgreSQL + PostGIS (in Docker / CI service containers).
+  - **Real PostgreSQL + Redis Integration Tests** (never mocking Prisma when verifying DB constraints, OTP `FOR UPDATE`, concurrent refresh rotation/reuse detection, business+owner transactional creation, composite FKs, PostGIS coordinates, or Phase 3 `vyapar_app` RLS policies).
 - **End-to-End Tests (`Playwright`)**: Critical browser journeys in `apps/web` (health shell, merchant onboarding, POS checkout, Khata payment, public storefront order).
 
 ---
