@@ -1,0 +1,79 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum OutboxEventStatus {
+  PENDING
+  PROCESSING
+  PROCESSED
+  FAILED
+}
+
+enum IdempotencyStatus {
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+}
+
+/// Immutable security & operational audit trail (append-only).
+model AuditLog {
+  id           String   @id @default(uuid()) @db.Uuid
+  actorId      String?  @map("actor_id") @db.Uuid
+  actorType    String   @map("actor_type") @db.VarChar(32)
+  merchantId   String?  @map("merchant_id") @db.Uuid
+  action       String   @db.VarChar(128)
+  resourceType String   @map("resource_type") @db.VarChar(64)
+  resourceId   String?  @map("resource_id") @db.VarChar(128)
+  correlationId String? @map("correlation_id") @db.VarChar(128)
+  ipAddress    String?  @map("ip_address") @db.VarChar(64)
+  metadata     Json     @default("{}")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([merchantId, createdAt])
+  @@index([actorId, createdAt])
+  @@index([resourceType, resourceId])
+  @@map("audit_logs")
+}
+
+/// Idempotency store for critical mutations (payments, ledger entries, orders).
+model IdempotencyRecord {
+  id             String            @id @default(uuid()) @db.Uuid
+  scope          String            @db.VarChar(128)
+  key            String            @db.VarChar(128)
+  requestHash    String            @map("request_hash") @db.VarChar(128)
+  status         IdempotencyStatus @default(IN_PROGRESS)
+  responseStatus Int?              @map("response_status")
+  responseBody   Json?             @map("response_body")
+  lockedAt       DateTime          @default(now()) @map("locked_at") @db.Timestamptz(6)
+  expiresAt      DateTime          @map("expires_at") @db.Timestamptz(6)
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([scope, key])
+  @@index([expiresAt])
+  @@map("idempotency_records")
+}
+
+/// Transactional outbox for reliable asynchronous domain event publication.
+model OutboxEvent {
+  id            String            @id @default(uuid()) @db.Uuid
+  aggregateType String            @map("aggregate_type") @db.VarChar(64)
+  aggregateId   String            @map("aggregate_id") @db.VarChar(128)
+  eventType     String            @map("event_type") @db.VarChar(128)
+  payload       Json
+  status        OutboxEventStatus @default(PENDING)
+  attempts      Int               @default(0)
+  availableAt   DateTime          @default(now()) @map("available_at") @db.Timestamptz(6)
+  processedAt   DateTime?         @map("processed_at") @db.Timestamptz(6)
+  lastError     String?           @map("last_error") @db.Text
+  createdAt     DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([status, availableAt])
+  @@index([aggregateType, aggregateId])
+  @@map("outbox_events")
+}
