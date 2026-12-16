@@ -3,6 +3,7 @@ import { type INestApplication, VersioningType } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { type ApiEnv, parseCorsOrigins } from '@vyaparsetu/config';
 import { type AppLogger } from '@vyaparsetu/logger';
+import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/all-exceptions.filter';
@@ -16,9 +17,18 @@ export function configureApp(app: INestApplication): { env: ApiEnv; logger: AppL
 
   app.useLogger(new NestPinoLogger(logger));
   app.use(helmet());
+  app.use(cookieParser());
   app.enableCors({
     origin: parseCorsOrigins(env.API_CORS_ORIGINS),
     credentials: true,
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'X-CSRF-Token',
+      'X-Correlation-Id',
+      'Idempotency-Key',
+    ],
+    exposedHeaders: ['X-Correlation-Id'],
   });
   app.setGlobalPrefix('api');
   app.enableVersioning({

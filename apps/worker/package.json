@@ -9,7 +9,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src test",
     "test": "jest --config jest.config.cjs",
-    "test:unit": "jest --config jest.config.cjs"
+    "test:unit": "jest --config jest.config.cjs",
+    "test:integration:pg": "jest --config jest.pg.config.cjs"
   },
   "dependencies": {
     "@vyaparsetu/config": "workspace:*",

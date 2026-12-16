@@ -6,6 +6,7 @@ import { type ConnectionOptions, Queue } from 'bullmq';
 import { APP_ENV, APP_LOGGER } from '../core/core.module';
 
 export const SYSTEM_MAINTENANCE_QUEUE = 'system-maintenance';
+export const OTP_DELIVERY_QUEUE = 'otp-delivery';
 
 export function buildRedisConnectionOptions(redisUrl: string): ConnectionOptions {
   const parsed = new URL(redisUrl);
@@ -28,13 +29,16 @@ export function buildRedisConnectionOptions(redisUrl: string): ConnectionOptions
 @Injectable()
 export class QueueService implements OnModuleDestroy {
   private readonly maintenanceQueue: Queue;
+  private readonly otpDeliveryQueue: Queue;
 
   constructor(
     @Inject(APP_ENV) env: ApiEnv,
     @Inject(APP_LOGGER) private readonly logger: AppLogger,
   ) {
+    const connection = buildRedisConnectionOptions(env.REDIS_URL);
+
     this.maintenanceQueue = new Queue(SYSTEM_MAINTENANCE_QUEUE, {
-      connection: buildRedisConnectionOptions(env.REDIS_URL),
+      connection,
       defaultJobOptions: {
         attempts: 3,
         backoff: {
@@ -46,13 +50,32 @@ export class QueueService implements OnModuleDestroy {
       },
     });
 
+    this.otpDeliveryQueue = new Queue(OTP_DELIVERY_QUEUE, {
+      connection,
+      defaultJobOptions: {
+        attempts: 4,
+        backoff: {
+          type: 'exponential',
+          delay: 5000,
+        },
+        removeOnComplete: 200,
+        removeOnFail: 500,
+      },
+    });
+
     this.maintenanceQueue.on('error', (err: Error) => {
       this.logger.warn({ err: err.message }, 'BullMQ maintenance queue error');
+    });
+    this.otpDeliveryQueue.on('error', (err: Error) => {
+      this.logger.warn({ err: err.message }, 'BullMQ OTP delivery queue error');
     });
   }
 
   async onModuleDestroy(): Promise<void> {
-    await this.maintenanceQueue.close().catch(() => undefined);
+    await Promise.all([
+      this.maintenanceQueue.close().catch(() => undefined),
+      this.otpDeliveryQueue.close().catch(() => undefined),
+    ]);
   }
 
   async enqueueHeartbeat(correlationId: string): Promise<string> {
@@ -62,6 +85,27 @@ export class QueueService implements OnModuleDestroy {
       { jobId: `heartbeat-${correlationId}` },
     );
     return job.id ?? correlationId;
+  }
+
+  async enqueueOtpDeliveryRetry(params: {
+    challengeId: string;
+    outboxEventId: string;
+    correlationId: string;
+    delayMs?: number;
+  }): Promise<string> {
+    const job = await this.otpDeliveryQueue.add(
+      'auth.otp.retry_delivery',
+      {
+        challengeId: params.challengeId,
+        outboxEventId: params.outboxEventId,
+        correlationId: params.correlationId,
+      },
+      {
+        jobId: `otp-retry-${params.challengeId}`,
+        delay: params.delayMs ?? 5000,
+      },
+    );
+    return job.id ?? params.challengeId;
   }
 
   async checkHealth(): Promise<DependencyCheck> {

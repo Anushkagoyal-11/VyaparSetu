@@ -8,6 +8,7 @@ import {
   createMaintenanceProcessor,
   SYSTEM_MAINTENANCE_QUEUE,
 } from './queues/maintenance.processor';
+import { createOtpDeliveryProcessor, OTP_DELIVERY_QUEUE } from './queues/otp-delivery.processor';
 
 function buildConnectionOptions(redisUrl: string): ConnectionOptions {
   const parsed = new URL(redisUrl);
@@ -78,11 +79,31 @@ async function bootstrap(): Promise<void> {
     );
   });
 
+  const otpDeliveryWorker = new Worker(
+    OTP_DELIVERY_QUEUE,
+    createOtpDeliveryProcessor({ prisma, env, logger }),
+    {
+      connection: buildConnectionOptions(env.REDIS_URL),
+      concurrency: env.WORKER_CONCURRENCY,
+    },
+  );
+
+  otpDeliveryWorker.on('completed', (job) => {
+    logger.info({ jobId: job.id, jobName: job.name }, 'OTP delivery job completed');
+  });
+
+  otpDeliveryWorker.on('failed', (job, err) => {
+    logger.error(
+      { jobId: job?.id, jobName: job?.name, err: err.message },
+      'OTP delivery job failed',
+    );
+  });
+
   const healthServer = startWorkerHealthServer({ env, prisma, redis, logger });
 
   const shutdown = async (signal: string): Promise<void> => {
     logger.info({ signal }, 'Shutting down VyaparSetu worker');
-    await maintenanceWorker.close();
+    await Promise.all([maintenanceWorker.close(), otpDeliveryWorker.close()]);
     await new Promise<void>((resolve) => healthServer.close(() => resolve()));
     await redis.quit().catch(() => redis.disconnect());
     await prisma.$disconnect();

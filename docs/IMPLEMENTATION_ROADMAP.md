@@ -13,15 +13,15 @@
 
 ---
 
-## Release 1 — Merchant Foundation (Next)
+## Release 1 / M2 — Merchant Foundation (Current Milestone)
 
-**Goal**: Authenticate merchants and enforce strict tenant isolation across stores and staff.
+**Goal**: Phone-first OTP identity, cookie/CSRF sessions, businesses/stores, capability authorization, and Phase 3 RLS tenant isolation.
 
-- **T1.1**: Prisma migration for `users`, `otp_challenges`, `user_sessions`, `businesses`, `stores`, `merchant_memberships`.
-- **T1.2**: `AuthModule` — OTP challenge/verify with Redis rate limiting, JWT access + rotating refresh tokens, unit & integration tests.
-- **T1.3**: `BusinessesModule`, `StoresModule`, `MembershipsModule` + `MerchantTenantGuard` + `AuditService`.
-- **T1.4**: Cross-tenant isolation integration test suite (Merchant A cannot read/write Merchant B).
-- **T1.5**: Shared `@vyaparsetu/ui` primitives + Merchant onboarding & dashboard UI in `apps/web` + Playwright smoke flow.
+- **M2 Phase 1 (Identity Foundation)**: `users`, `otp_challenges` (persisted delivery status + outbox retries), `user_sessions`, `refresh_tokens` migration; `libphonenumber-js` E.164 normalization; `AuthModule` (`/auth/csrf`, `/otp/request`, `/otp/verify`, `/refresh`, `/logout`, `/me`) with `HttpOnly` cookies, CSRF guard, Redis rate limiting, unit & real PostgreSQL integration tests.
+- **M2 Phase 2 (Business & Store Foundation)**: `businesses`, `stores` (optional PostGIS `geography(Point, 4326)`), `merchant_memberships` migration; atomic Business + `OWNER` membership creation, store CRUD, real PostgreSQL integration tests.
+- **M2 Phase 3 (Authorization & RLS)**: Capability-based `MerchantTenantGuard`, role-default vs explicit permission grants, `vyapar_app` (`NOBYPASSRLS`) + `FORCE ROW LEVEL SECURITY` + transaction-local `set_config` wrapper, cross-tenant security tests.
+- **M2 Phase 4 (Frontend Onboarding)**: Next.js login/OTP, single-flight + `navigator.locks`/`BroadcastChannel` multi-tab refresh coordination (`401` retry queue, no recursive loops, cross-tab `AUTH_SESSION_ENDED` logout on refresh failure/reuse compromise per [SECURITY.md](./SECURITY.md)), business onboarding, store creation, protected dashboard, business/store switcher, logout, Playwright E2E tests. _(Explicit dependency required before browser multi-tab usage.)_
+- **M2 Phase 5 (Final Hardening)**: Full verification suite, security audit, and documentation sync.
 
 ---
 
