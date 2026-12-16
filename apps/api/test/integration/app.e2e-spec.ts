@@ -16,7 +16,7 @@ import { RedisService } from '../../src/modules/redis/redis.service';
 
 type SupertestTarget = Parameters<typeof request>[0];
 
-describe('API Health & Envelope Integration (e2e)', () => {
+describe('API Health & Envelope HTTP Integration (mocked backing services)', () => {
   let app: INestApplication;
   let httpServer: SupertestTarget;
   const mockDb = { checkHealth: jest.fn() };

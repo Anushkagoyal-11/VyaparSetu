@@ -1,6 +1,6 @@
 import { checkDatabaseHealth } from '../src';
 
-describe('@vyaparsetu/database', () => {
+describe('@vyaparsetu/database unit (mocked PrismaClient)', () => {
   it('returns up when SELECT 1 succeeds', async () => {
     const mockClient = {
       $queryRaw: jest.fn().mockResolvedValue([{ '?column?': 1 }]),

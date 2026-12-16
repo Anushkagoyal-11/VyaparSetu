@@ -1,9 +1,9 @@
 # VyaparSetu — Project Status Report
 
 > **Last Updated**: 2026-12-16  
-> **Repository**: `/Users/panda11/Desktop/vyaparsetu`  
+> **Repository**: `/Users/panda11/Desktop/vyaparsetu` (`origin`: `https://github.com/Anushkagoyal-11/VyaparSetu.git`)  
 > **Baseline Commit**: `5f326176285e1c7771c11dabc385df4014fa91c1` (`5f32617` on `main`)  
-> **Current Phase**: M1 Foundation Hygiene & Verification Complete (Local Docker / PostgreSQL runtime remains pending host Docker setup)
+> **Current Phase**: M1 Foundation Hygiene & CI Race Fix Complete (Local Docker / PostgreSQL runtime remains pending host Docker setup)
 
 ---
 
@@ -28,22 +28,31 @@
 
 ---
 
-## 2. Commands Executed & Actual Pass/Fail Results
+## 2. Commands Executed & Actual Pass/Fail Results (Post CI-Fix Verification)
 
-| Command                                                                           | Outcome            | Observed Result                                                                                                                                                          |
-| --------------------------------------------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `pnpm format && pnpm format:check`                                                | **PASSED**         | All matched workspace files use Prettier code style (`exit 0`).                                                                                                          |
-| `CI=1 pnpm lint`                                                                  | **PASSED**         | `14/14` Turborepo tasks passed across all 8 workspace packages/apps (`0` ESLint errors).                                                                                 |
-| `CI=1 pnpm typecheck`                                                             | **PASSED**         | All 8 packages/apps passed strict `tsc --noEmit` after `prisma generate`.                                                                                                |
-| `CI=1 pnpm test --force`                                                          | **PASSED**         | Uncached unit tests passed: `8` suites, `16` tests (`config` 2, `database` 2 mocked, `logger` 1, `shared-types` 1, `validation` 3, `api` 4, `worker` 2, `web` 1 mocked). |
-| `CI=1 pnpm test:integration`                                                      | **PASSED**         | `apps/api` (`test/integration/app.e2e-spec.ts`): `1` suite, `4` tests passed (`supertest` with mocked `DatabaseService`, `RedisService`, `QueueService`).                |
-| `CI=1 pnpm build`                                                                 | **PASSED**         | `9/9` Turborepo tasks succeeded (`packages/*`, `api`, `worker`, and `web` Next.js 16.5.1 production build).                                                              |
-| `pnpm --filter @vyaparsetu/web exec playwright install chromium && pnpm test:e2e` | **PASSED**         | Next.js production server started on `:3000`; `1/1` Playwright E2E test passed (`2.1s`).                                                                                 |
-| `node scripts/check-env.mjs`                                                      | **PASSED**         | All root and app `.env.example` templates verified present.                                                                                                              |
-| `DATABASE_URL=... pnpm --filter @vyaparsetu/database exec prisma validate`        | **PASSED**         | `packages/database/prisma/schema.prisma` valid.                                                                                                                          |
-| Markdown link check across all `.md` files                                        | **PASSED**         | `0` broken relative links across all docs.                                                                                                                               |
-| `docker compose -f infrastructure/docker/docker-compose.yml config`               | **FAILED** (`127`) | `zsh: command not found: docker` — Docker / Docker Compose is not installed on this host.                                                                                |
-| `DATABASE_URL=... pnpm --filter @vyaparsetu/database exec prisma migrate deploy`  | **FAILED** (`1`)   | `Error: P1001: Can't reach database server at localhost:5432` — no local PostgreSQL server running on this host.                                                         |
+| Command                                                                          | Outcome            | Observed Result                                                                                                                                                                              |
+| -------------------------------------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm format && pnpm format:check`                                               | **PASSED**         | All matched workspace files use Prettier code style (`exit 0`).                                                                                                                              |
+| `CI=1 pnpm lint`                                                                 | **PASSED**         | `14/14` Turborepo tasks passed across all 8 workspace packages/apps (`0` ESLint errors).                                                                                                     |
+| `CI=1 pnpm typecheck`                                                            | **PASSED**         | All 8 packages/apps passed strict `tsc --noEmit` after `db:generate`.                                                                                                                        |
+| `CI=1 pnpm test --force`                                                         | **PASSED**         | Uncached unit tests passed: `8` suites, `16` tests (`config` 2, `database` 2 mocked `$queryRaw`, `logger` 1, `shared-types` 1, `validation` 3, `api` 4, `worker` 2, `web` 1 mocked `fetch`). |
+| `CI=1 pnpm test:integration`                                                     | **PASSED**         | `apps/api` (`test/integration/app.e2e-spec.ts`): `1` suite, `4` tests passed (`supertest` HTTP integration with mocked `DatabaseService`, `RedisService`, `QueueService`).                   |
+| `CI=1 pnpm build`                                                                | **PASSED**         | `9/9` Turborepo tasks succeeded (`packages/*`, `api`, `worker`, and `web` Next.js 16.5.1 production build).                                                                                  |
+| `pnpm test:e2e`                                                                  | **PASSED**         | Next.js production server started on `:3000`; `1/1` Playwright E2E test passed (`887ms`).                                                                                                    |
+| `node scripts/check-env.mjs`                                                     | **PASSED**         | All root and app `.env.example` templates verified present.                                                                                                                                  |
+| `DATABASE_URL=... pnpm --filter @vyaparsetu/database exec prisma validate`       | **PASSED**         | `packages/database/prisma/schema.prisma` valid.                                                                                                                                              |
+| Markdown link check across all `.md` files                                       | **PASSED**         | `0` broken relative links across all docs.                                                                                                                                                   |
+| `docker compose -f infrastructure/docker/docker-compose.yml config`              | **FAILED** (`127`) | `zsh: command not found: docker` — Docker / Docker Compose is not installed on this host.                                                                                                    |
+| `DATABASE_URL=... pnpm --filter @vyaparsetu/database exec prisma migrate deploy` | **FAILED** (`1`)   | `Error: P1001: Can't reach database server at localhost:5432` — no local PostgreSQL server running on this host.                                                                             |
+
+### CI Run `49840840030` Diagnosis & Fix
+
+- **Observed Failure**: GitHub Actions run `49840840030` (commit `6eb74ac`) failed in step `Unit & integration tests` (`packages/database` `pnpm run test exited (1)`). Raw job logs returned `403 Must have admin rights to Repository` via unauthenticated GitHub REST API and Chrome DevTools MCP was unavailable (`DevToolsActivePort` missing).
+- **Root Cause Identified & Reproduced**: In [turbo.json](./turbo.json), `build`, `lint`, `typecheck`, `test`, `test:unit`, and `test:integration` only declared `^db:generate` (upstream dependency) instead of `db:generate` (same-package dependency), while [packages/database/package.json](./packages/database/package.json) also re-ran `prisma generate` inside `build` and `typecheck`. As a result, `turbo run test` executed `@vyaparsetu/database#db:generate` concurrently with `@vyaparsetu/database#test`, and `prisma generate` was empirically verified to delete `.prisma/client/index.js` mid-run (`sawMissingOrTruncated: true`), racing Jest's `@prisma/client` import.
+- **Fix Applied**:
+  - Updated [turbo.json](./turbo.json) so `build`, `lint`, `typecheck`, `test`, `test:unit`, and `test:integration` depend on `["^build", "^db:generate", "db:generate"]`, guaranteeing `db:generate` finishes before `packages/database` Jest/build/typecheck/lint run.
+  - Removed duplicate `prisma generate &&` from `build` and `typecheck` in [packages/database/package.json](./packages/database/package.json).
+  - Clarified `describe` titles in [packages/database/test/database.spec.ts](./packages/database/test/database.spec.ts) and [apps/api/test/integration/app.e2e-spec.ts](./apps/api/test/integration/app.e2e-spec.ts) so mocked tests never falsely claim real PostgreSQL integration.
 
 ---
 
