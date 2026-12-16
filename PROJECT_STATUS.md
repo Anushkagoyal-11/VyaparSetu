@@ -33,7 +33,7 @@
    - Added [apps/worker/src/queues/otp-delivery.processor.ts](./apps/worker/src/queues/otp-delivery.processor.ts) wired into [apps/worker/src/main.ts](./apps/worker/src/main.ts) on queue `otp-delivery`. Safely aborts and scrubs outbox payloads (`SKIPPED` / `FAILED`) if the challenge is consumed, invalidated, or expired before retry.
 
 6. **CI Pipeline (`test:integration:pg`)**:
-   - Added real PostgreSQL + Redis HTTP/security integration suite [apps/api/test/integration/auth.pg-spec.ts](./apps/api/test/integration/auth.pg-spec.ts) (`pnpm test:integration:pg`), wired into [.github/workflows/ci.yml](./.github/workflows/ci.yml) alongside `pnpm db:migrate:deploy`.
+   - Added real PostgreSQL + Redis integration suites [apps/api/test/integration/auth.pg-spec.ts](./apps/api/test/integration/auth.pg-spec.ts) and [apps/worker/test/integration/otp-delivery.pg-spec.ts](./apps/worker/test/integration/otp-delivery.pg-spec.ts) (`pnpm test:integration:pg`), wired into [.github/workflows/ci.yml](./.github/workflows/ci.yml) alongside `pnpm db:migrate:deploy`.
 
 ---
 
@@ -45,7 +45,7 @@
 | `pnpm format:check`                                                       | **PASSED**  | All matched workspace files pass Prettier style check.                                                                                                                                                       |
 | `CI=1 pnpm lint`                                                          | **PASSED**  | `14/14` Turborepo tasks passed across all 8 packages/apps (`0` errors).                                                                                                                                      |
 | `CI=1 pnpm typecheck`                                                     | **PASSED**  | `14/14` Turborepo tasks passed strict TypeScript checking.                                                                                                                                                   |
-| `CI=1 pnpm test --force`                                                  | **PASSED**  | `14/14` unit test tasks passed: `config` (`3`), `database` (`2` mocked `$queryRaw`), `logger` (`1`), `shared-types` (`2`), `validation` (`4`), `api` (`21`), `worker` (`4`), `web` (`1`) — `38` tests total. |
+| `CI=1 pnpm test --force`                                                  | **PASSED**  | `14/14` unit test tasks passed: `config` (`3`), `database` (`2` mocked `$queryRaw`), `logger` (`1`), `shared-types` (`2`), `validation` (`4`), `api` (`22`), `worker` (`5`), `web` (`1`) — `40` tests total. |
 | `CI=1 pnpm test:integration`                                              | **PASSED**  | `apps/api/test/integration/app.e2e-spec.ts`: `4/4` tests passed (`supertest` HTTP envelope checks with mocked backing services).                                                                             |
 | `CI=1 pnpm build`                                                         | **PASSED**  | `9/9` Turborepo build tasks succeeded (`packages/*`, `api`, `worker`, `web`).                                                                                                                                |
 | `pnpm test:e2e`                                                           | **PASSED**  | `1/1` Playwright E2E test passed against built Next.js server.                                                                                                                                               |

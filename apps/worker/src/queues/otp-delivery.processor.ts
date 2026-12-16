@@ -189,6 +189,48 @@ export function createOtpDeliveryProcessor(deps: {
         return { handled: false, challengeId, skippedReason: reason };
       }
 
+      const claim = await deps.prisma.outboxEvent.updateMany({
+        where: {
+          id: outboxEventId,
+          status: { in: ['PENDING', 'FAILED'] },
+        },
+        data: { status: 'PROCESSING' },
+      });
+
+      if (claim.count === 0) {
+        return { handled: false, challengeId, skippedReason: 'already_claimed_or_processed' };
+      }
+
+      // Re-verify challenge state after acquiring the PROCESSING claim to avoid TOCTOU races
+      // with concurrent verifyOtp or requestOtp supersession.
+      const freshChallenge = await deps.prisma.otpChallenge.findUnique({
+        where: { id: challengeId },
+        select: {
+          id: true,
+          phoneE164: true,
+          expiresAt: true,
+          consumedAt: true,
+          invalidatedAt: true,
+          deliveryStatus: true,
+        },
+      });
+
+      if (
+        !freshChallenge ||
+        freshChallenge.deliveryStatus === 'SENT' ||
+        freshChallenge.consumedAt !== null ||
+        freshChallenge.invalidatedAt !== null ||
+        freshChallenge.expiresAt <= new Date()
+      ) {
+        const terminalStatus =
+          freshChallenge &&
+          (freshChallenge.deliveryStatus === 'SENT' || freshChallenge.consumedAt !== null)
+            ? 'PROCESSED'
+            : 'FAILED';
+        await scrubOutbox(terminalStatus, 'invalidated_during_claim');
+        return { handled: false, challengeId, skippedReason: 'invalidated_during_claim' };
+      }
+
       const outbox = await deps.prisma.outboxEvent.findUnique({
         where: { id: outboxEventId },
         select: { id: true, status: true, payload: true },
@@ -204,15 +246,20 @@ export function createOtpDeliveryProcessor(deps: {
 
       try {
         const result = await provider.sendOtp({
-          phoneE164: challenge.phoneE164,
+          phoneE164: freshChallenge.phoneE164,
           otp,
-          challengeId: challenge.id,
-          expiresAt: challenge.expiresAt,
+          challengeId: freshChallenge.id,
+          expiresAt: freshChallenge.expiresAt,
         });
 
         await deps.prisma.$transaction([
-          deps.prisma.otpChallenge.update({
-            where: { id: challenge.id },
+          deps.prisma.otpChallenge.updateMany({
+            where: {
+              id: freshChallenge.id,
+              consumedAt: null,
+              invalidatedAt: null,
+              deliveryStatus: { in: ['PENDING', 'FAILED'] },
+            },
             data: {
               deliveryStatus: 'SENT',
               deliveryAttempts: { increment: 1 },
@@ -228,8 +275,8 @@ export function createOtpDeliveryProcessor(deps: {
               processedAt: new Date(),
               attempts: { increment: 1 },
               payload: {
-                challengeId: challenge.id,
-                maskedPhone: maskPhone(challenge.phoneE164),
+                challengeId: freshChallenge.id,
+                maskedPhone: maskPhone(freshChallenge.phoneE164),
                 providerMessageId: result.providerMessageId,
                 scrubbed: true,
               },
@@ -239,15 +286,20 @@ export function createOtpDeliveryProcessor(deps: {
 
         return {
           handled: true,
-          challengeId: challenge.id,
+          challengeId: freshChallenge.id,
           providerMessageId: result.providerMessageId,
         };
       } catch (error) {
         const errMessage =
           error instanceof Error ? error.message.slice(0, 500) : 'Worker delivery failed';
         await deps.prisma.$transaction([
-          deps.prisma.otpChallenge.update({
-            where: { id: challenge.id },
+          deps.prisma.otpChallenge.updateMany({
+            where: {
+              id: freshChallenge.id,
+              consumedAt: null,
+              invalidatedAt: null,
+              deliveryStatus: { in: ['PENDING', 'FAILED'] },
+            },
             data: {
               deliveryStatus: 'FAILED',
               deliveryAttempts: { increment: 1 },
@@ -257,6 +309,7 @@ export function createOtpDeliveryProcessor(deps: {
           deps.prisma.outboxEvent.update({
             where: { id: outbox.id },
             data: {
+              status: 'FAILED',
               attempts: { increment: 1 },
               lastError: errMessage,
             },

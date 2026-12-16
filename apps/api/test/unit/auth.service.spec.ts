@@ -26,10 +26,10 @@ describe('AuthService unit tests', () => {
   function createHarness() {
     type FirstArgMock = jest.Mock<Promise<unknown>, [Record<string, unknown>]>;
     const challengeFindMany = jest.fn().mockResolvedValue([]);
-    const challengeUpdateMany = jest.fn().mockResolvedValue({ count: 0 });
+    const challengeUpdateMany = jest.fn().mockResolvedValue({ count: 1 }) as FirstArgMock;
     const challengeCreate = jest.fn().mockResolvedValue({ id: 'chal-1' }) as FirstArgMock;
     const challengeUpdate = jest.fn().mockResolvedValue({ id: 'chal-1' }) as FirstArgMock;
-    const outboxUpdateMany = jest.fn().mockResolvedValue({ count: 0 });
+    const outboxUpdateMany = jest.fn().mockResolvedValue({ count: 1 }) as FirstArgMock;
     const outboxCreate = jest.fn().mockResolvedValue({ id: 'outbox-1' });
     const outboxUpdate = jest.fn().mockResolvedValue({ id: 'outbox-1' }) as FirstArgMock;
     const userFindUnique = jest.fn();
@@ -139,7 +139,9 @@ describe('AuthService unit tests', () => {
       client,
       challengeCreate,
       challengeUpdate,
+      challengeUpdateMany,
       outboxUpdate,
+      outboxUpdateMany,
       clientChallengeUpdate,
       userFindUnique,
       userCreate,
@@ -183,7 +185,7 @@ describe('AuthService unit tests', () => {
     expect(JSON.stringify(harness.auditRecordMock.mock.calls)).not.toContain(dispatchedOtp);
     expect(JSON.stringify(harness.loggerInfoMock.mock.calls)).not.toContain(dispatchedOtp);
 
-    const outboxUpdateArgs = harness.outboxUpdate.mock.calls[0]?.[0] as {
+    const outboxUpdateArgs = harness.outboxUpdateMany.mock.calls.at(-1)?.[0] as {
       data: { status: string; payload: { scrubbed?: boolean } };
     };
     expect(outboxUpdateArgs.data.status).toBe('PROCESSED');
@@ -192,6 +194,7 @@ describe('AuthService unit tests', () => {
 
   it('marks delivery FAILED and enqueues retry when OTP provider fails without rolling back challenge', async () => {
     const harness = createHarness();
+    harness.challengeUpdateMany.mockResolvedValueOnce({ count: 1 });
     harness.sendOtpMock.mockRejectedValueOnce(new Error('SMS upstream timeout'));
 
     const res = await harness.service.requestOtp(
@@ -200,11 +203,11 @@ describe('AuthService unit tests', () => {
     );
 
     expect(res.accepted).toBe(true);
-    const clientUpdateArgs = harness.clientChallengeUpdate.mock.calls[0]?.[0] as {
+    const txUpdateArgs = harness.challengeUpdateMany.mock.calls.at(-1)?.[0] as {
       data: { deliveryStatus: string; lastDeliveryError: string };
     };
-    expect(clientUpdateArgs.data.deliveryStatus).toBe('FAILED');
-    expect(clientUpdateArgs.data.lastDeliveryError).toBe('SMS upstream timeout');
+    expect(txUpdateArgs.data.deliveryStatus).toBe('FAILED');
+    expect(txUpdateArgs.data.lastDeliveryError).toBe('SMS upstream timeout');
     expect(harness.enqueueRetryMock).toHaveBeenCalledTimes(1);
     const retryArgs = harness.enqueueRetryMock.mock.calls[0]?.[0] as {
       challengeId: string;
@@ -212,6 +215,18 @@ describe('AuthService unit tests', () => {
     };
     expect(retryArgs.challengeId).toBe('chal-1');
     expect(retryArgs.outboxEventId).toBe('outbox-1');
+  });
+
+  it('does not enqueue retry if challenge was invalidated or consumed while initial send was in flight', async () => {
+    const harness = createHarness();
+    harness.challengeUpdateMany.mockResolvedValueOnce({ count: 0 });
+    harness.sendOtpMock.mockRejectedValueOnce(new Error('SMS upstream timeout'));
+
+    await expect(
+      harness.service.requestOtp({ phone: '+919876543210', purpose: 'LOGIN_OR_REGISTER' }, meta),
+    ).resolves.toMatchObject({ accepted: true });
+
+    expect(harness.enqueueRetryMock).not.toHaveBeenCalled();
   });
 
   it('increments attemptCount on wrong OTP and invalidates on exhaustion without transaction rollback', async () => {

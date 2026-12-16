@@ -266,8 +266,13 @@ export class AuthService {
       });
 
       await runInTransaction(this.databaseService.client, async (tx) => {
-        await tx.otpChallenge.update({
-          where: { id: challengeId },
+        await tx.otpChallenge.updateMany({
+          where: {
+            id: challengeId,
+            consumedAt: null,
+            invalidatedAt: null,
+            deliveryStatus: { in: ['PENDING', 'FAILED'] },
+          },
           data: {
             deliveryStatus: 'SENT',
             deliveryAttempts: { increment: 1 },
@@ -276,8 +281,11 @@ export class AuthService {
             lastDeliveryError: null,
           },
         });
-        await tx.outboxEvent.update({
-          where: { id: outboxEventId },
+        await tx.outboxEvent.updateMany({
+          where: {
+            id: outboxEventId,
+            status: { in: ['PENDING', 'FAILED', 'PROCESSING'] },
+          },
           data: {
             status: 'PROCESSED',
             processedAt: new Date(),
@@ -299,43 +307,60 @@ export class AuthService {
           maskedPhone: maskPhoneE164(phoneE164),
           err: errMessage,
         },
-        'Initial OTP delivery failed; queueing outbox retry',
+        'Initial OTP delivery failed; checking active challenge state before queueing retry',
       );
 
-      await this.databaseService.client.$transaction([
-        this.databaseService.client.otpChallenge.update({
-          where: { id: challengeId },
+      const markedForRetry = await runInTransaction(this.databaseService.client, async (tx) => {
+        const updated = await tx.otpChallenge.updateMany({
+          where: {
+            id: challengeId,
+            consumedAt: null,
+            invalidatedAt: null,
+            expiresAt: { gt: new Date() },
+            deliveryStatus: { in: ['PENDING', 'FAILED'] },
+          },
           data: {
             deliveryStatus: 'FAILED',
             deliveryAttempts: { increment: 1 },
             lastDeliveryError: errMessage,
           },
-        }),
-        this.databaseService.client.outboxEvent.update({
-          where: { id: outboxEventId },
+        });
+
+        if (updated.count === 0) {
+          return false;
+        }
+
+        await tx.outboxEvent.updateMany({
+          where: {
+            id: outboxEventId,
+            status: { in: ['PENDING', 'FAILED'] },
+          },
           data: {
             attempts: { increment: 1 },
             lastError: errMessage,
           },
-        }),
-      ]);
-
-      await this.queueService
-        .enqueueOtpDeliveryRetry({
-          challengeId,
-          outboxEventId,
-          correlationId: getCorrelationId() ?? challengeId,
-        })
-        .catch((queueErr: unknown) => {
-          this.logger.error(
-            {
-              challengeId,
-              outboxEventId,
-              err: queueErr instanceof Error ? queueErr.message : String(queueErr),
-            },
-            'Failed to enqueue OTP delivery retry job; pending outbox event preserved',
-          );
         });
+        return true;
+      });
+
+      if (markedForRetry) {
+        await this.queueService
+          .enqueueOtpDeliveryRetry({
+            challengeId,
+            outboxEventId,
+            correlationId: getCorrelationId() ?? challengeId,
+          })
+          .catch((queueErr: unknown) => {
+            this.logger.error(
+              {
+                challengeId,
+                outboxEventId,
+                err: queueErr instanceof Error ? queueErr.message : String(queueErr),
+              },
+              'Failed to enqueue OTP delivery retry job; pending outbox event preserved',
+            );
+          });
+      }
     }
 
     return {

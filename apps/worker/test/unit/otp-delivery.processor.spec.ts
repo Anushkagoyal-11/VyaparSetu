@@ -90,17 +90,18 @@ describe('otp-delivery processor', () => {
           invalidatedAt: null,
           deliveryStatus: 'FAILED',
         }),
-        update: jest.fn().mockResolvedValue({ id: 'chal-1' }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       outboxEvent: {
         findUnique: jest.fn().mockResolvedValue({
           id: 'out-1',
-          status: 'PENDING',
+          status: 'PROCESSING',
           payload: {
             challengeId: 'chal-1',
             encryptedOtp: encryptTestOtp(env.OTP_DELIVERY_ENCRYPTION_KEY, '847291'),
           },
         }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         update: jest.fn().mockResolvedValue({ id: 'out-1' }),
       },
       $transaction: jest.fn((ops: Promise<unknown>[]) => Promise.all(ops)),
@@ -128,5 +129,39 @@ describe('otp-delivery processor', () => {
         otp: '847291',
       }),
     );
+  });
+
+  it('aborts if outbox claim was already taken or invalidated mid-flight', async () => {
+    const prisma = {
+      otpChallenge: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'chal-1',
+          phoneE164: '+919876543210',
+          expiresAt: new Date(Date.now() + 120_000),
+          consumedAt: null,
+          invalidatedAt: null,
+          deliveryStatus: 'FAILED',
+        }),
+      },
+      outboxEvent: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+    } as unknown as PrismaClient;
+
+    const sendOtp = jest.fn();
+    const processor = createOtpDeliveryProcessor({
+      prisma,
+      env,
+      logger: makeLogger(),
+      provider: { sendOtp },
+    });
+
+    const result = await processor(makeJob({ challengeId: 'chal-1', outboxEventId: 'out-1' }));
+    expect(result).toEqual({
+      handled: false,
+      challengeId: 'chal-1',
+      skippedReason: 'already_claimed_or_processed',
+    });
+    expect(sendOtp).not.toHaveBeenCalled();
   });
 });

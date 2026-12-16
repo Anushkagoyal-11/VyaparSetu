@@ -67,6 +67,12 @@ describe('Auth & Session Security Integration (Real PostgreSQL + Redis)', () => 
     '+919900000105',
     '+919900000106',
     '+919900000107',
+    '+919900000108',
+    '+919900000109',
+    '+919900000110',
+    '+919900000111',
+    '+919900000112',
+    '+919900000113',
   ];
 
   const capturingProvider: OtpDeliveryProvider = {
@@ -361,7 +367,13 @@ describe('Auth & Session Security Integration (Real PostgreSQL + Redis)', () => 
       .set('Cookie', buildCookieHeader(cookies))
       .expect(403);
 
-    // Sequential refresh succeeds with CSRF token.
+    // Refresh without CSRF token also fails with 403.
+    await request(httpServer)
+      .post('/api/v1/auth/refresh')
+      .set('Cookie', buildCookieHeader(cookies))
+      .expect(403);
+
+    // Sequential refresh succeeds with CSRF token and rotates token chain.
     const refreshRes = await request(httpServer)
       .post('/api/v1/auth/refresh')
       .set('Cookie', buildCookieHeader(cookies))
@@ -370,12 +382,17 @@ describe('Auth & Session Security Integration (Real PostgreSQL + Redis)', () => 
 
     const rotatedCookies = extractCookies(refreshRes.headers['set-cookie']);
 
-    // Logout with valid CSRF token revokes session.
-    await request(httpServer)
+    // Logout with valid CSRF token revokes session and clears auth cookies.
+    const logoutRes = await request(httpServer)
       .post('/api/v1/auth/logout')
       .set('Cookie', buildCookieHeader(rotatedCookies))
       .set('X-CSRF-Token', rotatedCookies['vs_csrf'] ?? '')
       .expect(200);
+
+    const clearedSetCookies = JSON.stringify(logoutRes.headers['set-cookie']);
+    expect(clearedSetCookies).toContain('vs_access=;');
+    expect(clearedSetCookies).toContain('vs_refresh=;');
+    expect(clearedSetCookies).toContain('vs_csrf=;');
 
     await request(httpServer)
       .get('/api/v1/auth/me')
@@ -403,5 +420,212 @@ describe('Auth & Session Security Integration (Real PostgreSQL + Redis)', () => 
     });
     expect(outbox?.status).toBe('PENDING');
     expect((outbox?.payload as Record<string, unknown>)?.['encryptedOtp']).toBeTruthy();
+  });
+
+  it('rejects expired OTP challenges in PostgreSQL and marks them invalidated/SKIPPED', async () => {
+    await request(httpServer)
+      .post('/api/v1/auth/otp/request')
+      .send({ phone: '+919900000108', purpose: 'LOGIN_OR_REGISTER' })
+      .expect(202);
+
+    const payload = sentOtps[0];
+    await db.client.otpChallenge.update({
+      where: { id: payload?.challengeId },
+      data: {
+        createdAt: new Date(Date.now() - 600_000),
+        expiresAt: new Date(Date.now() - 60_000),
+      },
+    });
+
+    await request(httpServer)
+      .post('/api/v1/auth/otp/verify')
+      .send({ phone: '+919900000108', otp: payload?.otp, purpose: 'LOGIN_OR_REGISTER' })
+      .expect(401);
+
+    const challenge = await db.client.otpChallenge.findUnique({
+      where: { id: payload?.challengeId },
+    });
+    expect(challenge?.invalidatedAt).not.toBeNull();
+    expect(challenge?.deliveryStatus).toBe('SKIPPED');
+  });
+
+  it('invalidates prior active OTP challenge when a newer OTP is requested and rejects the superseded code', async () => {
+    await request(httpServer)
+      .post('/api/v1/auth/otp/request')
+      .send({ phone: '+919900000109', purpose: 'LOGIN_OR_REGISTER' })
+      .expect(202);
+    const firstOtp = sentOtps[0];
+
+    // Clear cooldown key to simulate waiting past resend cooldown without sleeping 30s.
+    const cdKeys = await redis.client.keys('cd:auth:otp:cooldown:*');
+    if (cdKeys.length > 0) {
+      await redis.client.del(...cdKeys);
+    }
+
+    await request(httpServer)
+      .post('/api/v1/auth/otp/request')
+      .send({ phone: '+919900000109', purpose: 'LOGIN_OR_REGISTER' })
+      .expect(202);
+    const secondOtp = sentOtps[1];
+
+    const superseded = await db.client.otpChallenge.findUnique({
+      where: { id: firstOtp?.challengeId },
+    });
+    expect(superseded?.invalidatedAt).not.toBeNull();
+    expect(superseded?.deliveryStatus).toBe('SKIPPED');
+
+    await request(httpServer)
+      .post('/api/v1/auth/otp/verify')
+      .send({ phone: '+919900000109', otp: firstOtp?.otp, purpose: 'LOGIN_OR_REGISTER' })
+      .expect(401);
+
+    await request(httpServer)
+      .post('/api/v1/auth/otp/verify')
+      .send({ phone: '+919900000109', otp: secondOtp?.otp, purpose: 'LOGIN_OR_REGISTER' })
+      .expect(200);
+  });
+
+  it('enforces Redis fixed-window phone rate limit on OTP requests after 5 requests', async () => {
+    for (let i = 0; i < 5; i++) {
+      const cdKeys = await redis.client.keys('cd:auth:otp:cooldown:*');
+      if (cdKeys.length > 0) {
+        await redis.client.del(...cdKeys);
+      }
+      await request(httpServer)
+        .post('/api/v1/auth/otp/request')
+        .send({ phone: '+919900000110', purpose: 'LOGIN_OR_REGISTER' })
+        .expect(202);
+    }
+
+    const cdKeys = await redis.client.keys('cd:auth:otp:cooldown:*');
+    if (cdKeys.length > 0) {
+      await redis.client.del(...cdKeys);
+    }
+
+    const blocked = await request(httpServer)
+      .post('/api/v1/auth/otp/request')
+      .send({ phone: '+919900000110', purpose: 'LOGIN_OR_REGISTER' })
+      .expect(429);
+
+    expect((blocked.body as ApiErrorResponse).error.code).toBe(ErrorCode.RATE_LIMITED);
+  });
+
+  it('prevents double consumption under concurrent OTP verification using FOR UPDATE', async () => {
+    await request(httpServer)
+      .post('/api/v1/auth/otp/request')
+      .send({ phone: '+919900000111', purpose: 'LOGIN_OR_REGISTER' })
+      .expect(202);
+
+    const otp = sentOtps[0]?.otp;
+    const [resA, resB] = await Promise.all([
+      request(httpServer)
+        .post('/api/v1/auth/otp/verify')
+        .send({ phone: '+919900000111', otp, purpose: 'LOGIN_OR_REGISTER' }),
+      request(httpServer)
+        .post('/api/v1/auth/otp/verify')
+        .send({ phone: '+919900000111', otp, purpose: 'LOGIN_OR_REGISTER' }),
+    ]);
+
+    const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 401]);
+
+    const sessions = await db.client.userSession.findMany({
+      where: { user: { phoneE164: '+919900000111' } },
+    });
+    expect(sessions).toHaveLength(1);
+  });
+
+  it('detects sequential refresh token reuse and compromises the entire session chain', async () => {
+    await request(httpServer)
+      .post('/api/v1/auth/otp/request')
+      .send({ phone: '+919900000112', purpose: 'LOGIN_OR_REGISTER' })
+      .expect(202);
+
+    const verifyRes = await request(httpServer)
+      .post('/api/v1/auth/otp/verify')
+      .send({ phone: '+919900000112', otp: sentOtps[0]?.otp, purpose: 'LOGIN_OR_REGISTER' })
+      .expect(200);
+
+    const sessionId = (verifyRes.body as ApiSuccessResponse<OtpVerifyResponse>).data.sessionId;
+    const gen1Cookies = extractCookies(verifyRes.headers['set-cookie']);
+
+    const refreshRes = await request(httpServer)
+      .post('/api/v1/auth/refresh')
+      .set('Cookie', buildCookieHeader(gen1Cookies))
+      .set('X-CSRF-Token', gen1Cookies['vs_csrf'] ?? '')
+      .expect(200);
+    const gen2Cookies = extractCookies(refreshRes.headers['set-cookie']);
+
+    // Replay generation-1 token sequentially.
+    await request(httpServer)
+      .post('/api/v1/auth/refresh')
+      .set('Cookie', buildCookieHeader(gen1Cookies))
+      .set('X-CSRF-Token', gen1Cookies['vs_csrf'] ?? '')
+      .expect(401);
+
+    const session = await db.client.userSession.findUnique({ where: { id: sessionId } });
+    expect(session?.status).toBe('COMPROMISED');
+
+    // Generation-2 access and refresh must now be rejected.
+    await request(httpServer)
+      .get('/api/v1/auth/me')
+      .set('Cookie', buildCookieHeader(gen2Cookies))
+      .expect(401);
+    await request(httpServer)
+      .post('/api/v1/auth/refresh')
+      .set('Cookie', buildCookieHeader(gen2Cookies))
+      .set('X-CSRF-Token', gen2Cookies['vs_csrf'] ?? '')
+      .expect(401);
+  });
+
+  it('enforces session expiry, users.token_version invalidation, and audit_logs immutability trigger', async () => {
+    await request(httpServer)
+      .post('/api/v1/auth/otp/request')
+      .send({ phone: '+919900000113', purpose: 'LOGIN_OR_REGISTER' })
+      .expect(202);
+
+    const verifyRes = await request(httpServer)
+      .post('/api/v1/auth/otp/verify')
+      .send({ phone: '+919900000113', otp: sentOtps[0]?.otp, purpose: 'LOGIN_OR_REGISTER' })
+      .expect(200);
+
+    const verifyData = (verifyRes.body as ApiSuccessResponse<OtpVerifyResponse>).data;
+    const cookies = extractCookies(verifyRes.headers['set-cookie']);
+
+    // Bump users.token_version -> immediately rejects active access cookie on /auth/me.
+    await db.client.user.update({
+      where: { id: verifyData.user.id },
+      data: { tokenVersion: 2 },
+    });
+    await request(httpServer)
+      .get('/api/v1/auth/me')
+      .set('Cookie', buildCookieHeader(cookies))
+      .expect(401);
+
+    // Expire session in DB -> refresh rejects and marks session REVOKED (session_expired).
+    await db.client.userSession.update({
+      where: { id: verifyData.sessionId },
+      data: {
+        createdAt: new Date(Date.now() - 86_400_000),
+        expiresAt: new Date(Date.now() - 1000),
+      },
+    });
+    await request(httpServer)
+      .post('/api/v1/auth/refresh')
+      .set('Cookie', buildCookieHeader(cookies))
+      .set('X-CSRF-Token', cookies['vs_csrf'] ?? '')
+      .expect(401);
+
+    const expiredSession = await db.client.userSession.findUnique({
+      where: { id: verifyData.sessionId },
+    });
+    expect(expiredSession?.status).toBe('REVOKED');
+    expect(expiredSession?.revokedReason).toBe('session_expired');
+
+    // Audit-log immutability trigger forbids UPDATE / DELETE.
+    await expect(
+      db.client
+        .$executeRaw`UPDATE audit_logs SET action = 'tampered' WHERE actor_id = ${verifyData.user.id}::uuid`,
+    ).rejects.toThrow(/append-only/i);
   });
 });
