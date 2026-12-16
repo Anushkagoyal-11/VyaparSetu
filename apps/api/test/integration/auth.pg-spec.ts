@@ -1,6 +1,6 @@
 import { type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { loadApiEnv } from '@vyaparsetu/config';
+import { type ApiEnv, loadApiEnv } from '@vyaparsetu/config';
 import { createLogger } from '@vyaparsetu/logger';
 import {
   type ApiErrorResponse,
@@ -14,6 +14,13 @@ import { AppModule } from '../../src/app.module';
 import { configureApp } from '../../src/main';
 import { APP_ENV, APP_LOGGER } from '../../src/modules/core/core.module';
 import { DatabaseService } from '../../src/modules/database/database.service';
+import {
+  decryptOtpFromOutbox,
+  type EncryptedOtpEnvelope,
+  encryptOtpForOutbox,
+  generateSalt,
+  hashOtp,
+} from '../../src/modules/auth/otp-crypto';
 import {
   OTP_DELIVERY_PROVIDER,
   type OtpDeliveryProvider,
@@ -55,6 +62,7 @@ describe('Auth & Session Security Integration (Real PostgreSQL + Redis)', () => 
   let httpServer: SupertestTarget;
   let db: DatabaseService;
   let redis: RedisService;
+  let apiEnv: ApiEnv;
 
   const sentOtps: OtpDispatchPayload[] = [];
   let shouldFailDelivery = false;
@@ -73,6 +81,8 @@ describe('Auth & Session Security Integration (Real PostgreSQL + Redis)', () => 
     '+919900000111',
     '+919900000112',
     '+919900000113',
+    '+919900000114',
+    '+919900000115',
   ];
 
   const capturingProvider: OtpDeliveryProvider = {
@@ -120,24 +130,23 @@ describe('Auth & Session Security Integration (Real PostgreSQL + Redis)', () => 
     const databaseUrl =
       process.env['DATABASE_URL'] ?? 'postgresql://postgres:postgres@localhost:5432/vyaparsetu';
     const redisUrl = process.env['REDIS_URL'] ?? 'redis://localhost:6379';
+    apiEnv = loadApiEnv({
+      NODE_ENV: 'test',
+      LOG_LEVEL: 'silent',
+      LOG_PRETTY: 'false',
+      API_PORT: '4000',
+      API_CORS_ORIGINS: 'http://localhost:3000',
+      DATABASE_URL: databaseUrl,
+      REDIS_URL: redisUrl,
+      APP_VERSION: '0.1.0',
+      OTP_RESEND_COOLDOWN_SECONDS: '30',
+    });
 
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     })
       .overrideProvider(APP_ENV)
-      .useValue(
-        loadApiEnv({
-          NODE_ENV: 'test',
-          LOG_LEVEL: 'silent',
-          LOG_PRETTY: 'false',
-          API_PORT: '4000',
-          API_CORS_ORIGINS: 'http://localhost:3000',
-          DATABASE_URL: databaseUrl,
-          REDIS_URL: redisUrl,
-          APP_VERSION: '0.1.0',
-          OTP_RESEND_COOLDOWN_SECONDS: '30',
-        }),
-      )
+      .useValue(apiEnv)
       .overrideProvider(APP_LOGGER)
       .useValue(createLogger({ service: 'vyaparsetu-api-pg-test', level: 'silent' }))
       .overrideProvider(OTP_DELIVERY_PROVIDER)
@@ -422,7 +431,7 @@ describe('Auth & Session Security Integration (Real PostgreSQL + Redis)', () => 
     expect((outbox?.payload as Record<string, unknown>)?.['encryptedOtp']).toBeTruthy();
   });
 
-  it('rejects expired OTP challenges in PostgreSQL and marks them invalidated/SKIPPED', async () => {
+  it('rejects expired OTP challenges in PostgreSQL while preserving SENT delivery status', async () => {
     await request(httpServer)
       .post('/api/v1/auth/otp/request')
       .send({ phone: '+919900000108', purpose: 'LOGIN_OR_REGISTER' })
@@ -446,10 +455,10 @@ describe('Auth & Session Security Integration (Real PostgreSQL + Redis)', () => 
       where: { id: payload?.challengeId },
     });
     expect(challenge?.invalidatedAt).not.toBeNull();
-    expect(challenge?.deliveryStatus).toBe('SKIPPED');
+    expect(challenge?.deliveryStatus).toBe('SENT');
   });
 
-  it('invalidates prior active OTP challenge when a newer OTP is requested and rejects the superseded code', async () => {
+  it('supersedes a SENT challenge with invalidatedAt while preserving deliveryStatus=SENT and blocks old verification', async () => {
     await request(httpServer)
       .post('/api/v1/auth/otp/request')
       .send({ phone: '+919900000109', purpose: 'LOGIN_OR_REGISTER' })
@@ -472,7 +481,7 @@ describe('Auth & Session Security Integration (Real PostgreSQL + Redis)', () => 
       where: { id: firstOtp?.challengeId },
     });
     expect(superseded?.invalidatedAt).not.toBeNull();
-    expect(superseded?.deliveryStatus).toBe('SKIPPED');
+    expect(superseded?.deliveryStatus).toBe('SENT');
 
     await request(httpServer)
       .post('/api/v1/auth/otp/verify')
@@ -482,6 +491,124 @@ describe('Auth & Session Security Integration (Real PostgreSQL + Redis)', () => 
     await request(httpServer)
       .post('/api/v1/auth/otp/verify')
       .send({ phone: '+919900000109', otp: secondOtp?.otp, purpose: 'LOGIN_OR_REGISTER' })
+      .expect(200);
+  });
+
+  it('supersedes a PENDING challenge to SKIPPED, scrubs its outbox payload, and blocks old verification', async () => {
+    const oldOtpCode = '654321';
+    const salt = generateSalt();
+    const pendingChallenge = await db.client.otpChallenge.create({
+      data: {
+        phoneE164: '+919900000114',
+        purpose: 'LOGIN_OR_REGISTER',
+        otpHash: hashOtp(apiEnv.OTP_HMAC_SECRET, salt, oldOtpCode),
+        otpSalt: salt,
+        deliveryStatus: 'PENDING',
+        expiresAt: new Date(Date.now() + 300_000),
+      },
+    });
+    const encrypted = encryptOtpForOutbox(apiEnv.OTP_DELIVERY_ENCRYPTION_KEY, oldOtpCode);
+    const pendingOutbox = await db.client.outboxEvent.create({
+      data: {
+        aggregateType: 'OtpChallenge',
+        aggregateId: pendingChallenge.id,
+        eventType: 'auth.otp.delivery_requested',
+        status: 'PENDING',
+        payload: {
+          challengeId: pendingChallenge.id,
+          encryptedOtp: {
+            alg: encrypted.alg,
+            iv: encrypted.iv,
+            tag: encrypted.tag,
+            ct: encrypted.ct,
+          },
+        },
+      },
+    });
+
+    await request(httpServer)
+      .post('/api/v1/auth/otp/request')
+      .send({ phone: '+919900000114', purpose: 'LOGIN_OR_REGISTER' })
+      .expect(202);
+    const replacementOtp = sentOtps[0];
+
+    const superseded = await db.client.otpChallenge.findUnique({
+      where: { id: pendingChallenge.id },
+    });
+    expect(superseded?.invalidatedAt).not.toBeNull();
+    expect(superseded?.deliveryStatus).toBe('SKIPPED');
+
+    const scrubbedOutbox = await db.client.outboxEvent.findUnique({
+      where: { id: pendingOutbox.id },
+    });
+    expect(scrubbedOutbox?.status).toBe('FAILED');
+    expect(JSON.stringify(scrubbedOutbox?.payload)).not.toContain('encryptedOtp');
+    expect((scrubbedOutbox?.payload as Record<string, unknown>)?.['scrubbed']).toBe(true);
+
+    await request(httpServer)
+      .post('/api/v1/auth/otp/verify')
+      .send({ phone: '+919900000114', otp: oldOtpCode, purpose: 'LOGIN_OR_REGISTER' })
+      .expect(401);
+
+    await request(httpServer)
+      .post('/api/v1/auth/otp/verify')
+      .send({ phone: '+919900000114', otp: replacementOtp?.otp, purpose: 'LOGIN_OR_REGISTER' })
+      .expect(200);
+  });
+
+  it('supersedes a FAILED challenge to SKIPPED, scrubs its outbox payload, and blocks old verification', async () => {
+    shouldFailDelivery = true;
+    await request(httpServer)
+      .post('/api/v1/auth/otp/request')
+      .send({ phone: '+919900000115', purpose: 'LOGIN_OR_REGISTER' })
+      .expect(202);
+
+    const failedChallenge = await db.client.otpChallenge.findFirst({
+      where: { phoneE164: '+919900000115' },
+    });
+    expect(failedChallenge?.deliveryStatus).toBe('FAILED');
+    const failedOutbox = await db.client.outboxEvent.findFirst({
+      where: { aggregateId: failedChallenge?.id },
+    });
+    expect(failedOutbox?.status).toBe('PENDING');
+    const encryptedEnvelope = (failedOutbox?.payload as Record<string, unknown>)?.[
+      'encryptedOtp'
+    ] as EncryptedOtpEnvelope;
+    const oldOtpCode = decryptOtpFromOutbox(apiEnv.OTP_DELIVERY_ENCRYPTION_KEY, encryptedEnvelope);
+
+    const cdKeys = await redis.client.keys('cd:auth:otp:cooldown:*');
+    if (cdKeys.length > 0) {
+      await redis.client.del(...cdKeys);
+    }
+
+    shouldFailDelivery = false;
+    await request(httpServer)
+      .post('/api/v1/auth/otp/request')
+      .send({ phone: '+919900000115', purpose: 'LOGIN_OR_REGISTER' })
+      .expect(202);
+    const newOtp = sentOtps[0];
+
+    const superseded = await db.client.otpChallenge.findUnique({
+      where: { id: failedChallenge?.id },
+    });
+    expect(superseded?.invalidatedAt).not.toBeNull();
+    expect(superseded?.deliveryStatus).toBe('SKIPPED');
+
+    const scrubbedOutbox = await db.client.outboxEvent.findUnique({
+      where: { id: failedOutbox?.id },
+    });
+    expect(scrubbedOutbox?.status).toBe('FAILED');
+    expect((scrubbedOutbox?.payload as Record<string, unknown>)?.['scrubbed']).toBe(true);
+
+    // Confirm the exact old OTP code cannot verify after supersession.
+    await request(httpServer)
+      .post('/api/v1/auth/otp/verify')
+      .send({ phone: '+919900000115', otp: oldOtpCode, purpose: 'LOGIN_OR_REGISTER' })
+      .expect(401);
+
+    await request(httpServer)
+      .post('/api/v1/auth/otp/verify')
+      .send({ phone: '+919900000115', otp: newOtp?.otp, purpose: 'LOGIN_OR_REGISTER' })
       .expect(200);
   });
 

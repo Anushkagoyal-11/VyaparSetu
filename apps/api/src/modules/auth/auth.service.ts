@@ -182,13 +182,20 @@ export class AuthService {
           const previousIds = previousChallenges.map((c) => c.id);
           await tx.otpChallenge.updateMany({
             where: { id: { in: previousIds } },
-            data: { invalidatedAt: now, deliveryStatus: 'SKIPPED' },
+            data: { invalidatedAt: now },
+          });
+          await tx.otpChallenge.updateMany({
+            where: {
+              id: { in: previousIds },
+              deliveryStatus: { in: ['PENDING', 'FAILED'] },
+            },
+            data: { deliveryStatus: 'SKIPPED' },
           });
           await tx.outboxEvent.updateMany({
             where: {
               aggregateType: 'OtpChallenge',
               aggregateId: { in: previousIds },
-              status: { in: ['PENDING', 'FAILED'] },
+              status: { in: ['PENDING', 'FAILED', 'PROCESSING'] },
             },
             data: {
               status: 'FAILED',
@@ -445,7 +452,7 @@ export class AuthService {
             where: {
               aggregateType: 'OtpChallenge',
               aggregateId: challenge.id,
-              status: { in: ['PENDING', 'FAILED'] },
+              status: { in: ['PENDING', 'FAILED', 'PROCESSING'] },
             },
             data: {
               status: 'FAILED',
@@ -458,7 +465,14 @@ export class AuthService {
         if (challenge.expiresAt <= now) {
           await tx.otpChallenge.update({
             where: { id: challenge.id },
-            data: { invalidatedAt: now, deliveryStatus: 'SKIPPED' },
+            data: { invalidatedAt: now },
+          });
+          await tx.otpChallenge.updateMany({
+            where: {
+              id: challenge.id,
+              deliveryStatus: { in: ['PENDING', 'FAILED'] },
+            },
+            data: { deliveryStatus: 'SKIPPED' },
           });
           await scrubOutbox('Challenge expired');
           await this.auditService.record(
@@ -478,7 +492,14 @@ export class AuthService {
         if (challenge.attemptCount >= challenge.maxAttempts) {
           await tx.otpChallenge.update({
             where: { id: challenge.id },
-            data: { invalidatedAt: now, deliveryStatus: 'SKIPPED' },
+            data: { invalidatedAt: now },
+          });
+          await tx.otpChallenge.updateMany({
+            where: {
+              id: challenge.id,
+              deliveryStatus: { in: ['PENDING', 'FAILED'] },
+            },
+            data: { deliveryStatus: 'SKIPPED' },
           });
           await scrubOutbox('Verification attempt limit exceeded');
           await this.auditService.record(

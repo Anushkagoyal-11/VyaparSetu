@@ -15,7 +15,12 @@
   - Short-lived JWT access token (`15m`, `vs_access`) + opaque rotating refresh token (`30d`, `vs_refresh`, SHA-256 `token_hash` in `refresh_tokens`, narrow `Path=/api/v1/auth`).
   - Both tokens stored in `HttpOnly`, `Secure` (production), configurable `SameSite` cookies (never `localStorage`).
   - Double-submit `vs_csrf` cookie paired with `X-CSRF-Token` header verified on all cookie-authenticated state-changing requests (`POST`, `PATCH`, `PUT`, `DELETE`).
-  - Strict single-use rotation (`SELECT ... FOR UPDATE` on `refresh_tokens` + `user_sessions`): any replay of a used/revoked token marks `user_sessions.status = 'COMPROMISED'`, revokes all tokens in that session, writes an `audit_logs` alert, and returns `401`.
+  - Strict single-use rotation (`SELECT ... FOR UPDATE` on `refresh_tokens` + `user_sessions`): any replay of a used/revoked token marks `user_sessions.status = 'COMPROMISED'`, revokes all tokens in that session, writes an `audit_logs` alert, clears auth cookies, and returns `401`.
+  - **Required Phase 4 Frontend Multi-Tab & Single-Flight Refresh Contract _(Explicit Phase 4 Dependency — No UI Implemented in Phase 1)_**:
+    1. **One Shared In-Flight Refresh Operation**: The web API client must maintain a single module-scoped in-flight `refreshPromise` per tab so concurrent `401` responses share one `POST /api/v1/auth/refresh` request instead of triggering racing token rotations.
+    2. **Cross-Tab Browser Coordination**: Refresh execution must acquire a browser-wide lock via `navigator.locks.request('vs-auth-refresh', ...)` (with `BroadcastChannel` coordination and never storing tokens in `localStorage`). A waiting tab must re-read `/api/v1/auth/me` or retry with the newly rotated `vs_access`/`vs_csrf` cookies once the lock releases, rather than submitting a stale pre-rotation refresh cookie.
+    3. **Queued API Requests on `401`**: Any simultaneous API calls receiving `401` during an active refresh must await the shared coordinated refresh result, retry the original request at most once on success, and never issue recursive refresh calls if the retry still fails.
+    4. **Genuine Failure & Reuse-Detection Handling**: When `POST /api/v1/auth/refresh` returns `401`/`403` (expired session, revoked session, or `COMPROMISED` reuse detection where the backend clears `vs_access`, `vs_refresh`, and `vs_csrf`), the client must halt retries, clear local in-memory auth state, broadcast `AUTH_SESSION_ENDED` across tabs via `BroadcastChannel`, and redirect to the login page with an explicit notice (`Session expired or revoked for security; please sign in again`).
 
 ---
 

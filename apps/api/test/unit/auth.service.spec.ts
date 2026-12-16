@@ -137,6 +137,7 @@ describe('AuthService unit tests', () => {
       service,
       tx,
       client,
+      challengeFindMany,
       challengeCreate,
       challengeUpdate,
       challengeUpdateMany,
@@ -215,6 +216,32 @@ describe('AuthService unit tests', () => {
     };
     expect(retryArgs.challengeId).toBe('chal-1');
     expect(retryArgs.outboxEventId).toBe('outbox-1');
+  });
+
+  it('preserves SENT delivery status while invalidating superseded challenges and transitioning PENDING/FAILED to SKIPPED', async () => {
+    const harness = createHarness();
+    harness.challengeFindMany.mockResolvedValueOnce([{ id: 'chal-prev-1' }, { id: 'chal-prev-2' }]);
+
+    await harness.service.requestOtp(
+      { phone: '+919876543210', purpose: 'LOGIN_OR_REGISTER' },
+      meta,
+    );
+
+    const invalidateCall = harness.challengeUpdateMany.mock.calls[0]?.[0] as {
+      where: { id: { in: string[] } };
+      data: { invalidatedAt: Date; deliveryStatus?: string };
+    };
+    expect(invalidateCall.where.id.in).toEqual(['chal-prev-1', 'chal-prev-2']);
+    expect(invalidateCall.data.invalidatedAt).toBeInstanceOf(Date);
+    expect(invalidateCall.data.deliveryStatus).toBeUndefined();
+
+    const skipCall = harness.challengeUpdateMany.mock.calls[1]?.[0] as {
+      where: { id: { in: string[] }; deliveryStatus: { in: string[] } };
+      data: { deliveryStatus: string };
+    };
+    expect(skipCall.where.id.in).toEqual(['chal-prev-1', 'chal-prev-2']);
+    expect(skipCall.where.deliveryStatus.in).toEqual(['PENDING', 'FAILED']);
+    expect(skipCall.data.deliveryStatus).toBe('SKIPPED');
   });
 
   it('does not enqueue retry if challenge was invalidated or consumed while initial send was in flight', async () => {
